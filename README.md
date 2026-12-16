@@ -47,6 +47,8 @@ docker exec gw2-dps-report gw2-dps-clean
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details
+This project’s [original source code](https://github.com/progamesigner/gw2-dps-report) is licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE). Third-party software, fonts, game content, data and other assets remain subject to their own terms.
+
+The [MIT license](LICENSE-MIT) remains in effect for [code previously distributed under it](https://github.com/progamesigner/gw2-dps-report/tree/f09f5827a76cff9fa0d8044111cd385817b00f96).
 
 ![Repobeats Analytics](https://repobeats.axiom.co/api/embed/5fb08d2b886719c3014928b8c9d422f75510cf8b.svg "Repobeats Analytics")
