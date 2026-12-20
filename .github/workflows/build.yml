@@ -1,49 +1,99 @@
 name: Build and publish to GitHub Packages
 
 on:
+  pull_request:
   push:
     branches:
     - master
-  release:
-    types:
-    - published
+    tags:
+    - 'v*'
 
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: container-${{ github.ref_type == 'tag' && 'release' || github.run_id }}
+  queue: max
+
 jobs:
-  build:
+  checks:
+    if: github.event_name == 'pull_request' || !github.event.deleted
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      with:
+        persist-credentials: false
+    - name: Check release version
+      if: github.ref_type == 'tag'
+      run: |
+        version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')
+        [[ "$GITHUB_REF_NAME" == "v$version" && "$version" =~ ^[0-9A-Za-z.-]{1,128}$ ]]
+    - run: cargo test --locked --all-targets
+
+  publish:
+    needs: checks
+    if: github.event_name == 'push' && !github.event.deleted
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    runs-on: ubuntu-latest
+    outputs:
+      latest: ${{ steps.image.outputs.latest }}
     steps:
-    - uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3.7.0
-    - run: |
-        IMAGE=ghcr.io/${{ github.repository }}
-        VERSION=""
-        if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-          VERSION=$(echo ${{ github.ref }} | sed -e 's/^refs\/tags\/v//g')
-        elif [[ "${{ github.ref }}" == refs/pull/* ]]; then
-          VERSION=pr-${{ github.event.number }}
-        else
-          VERSION=latest
-        fi
-        TAGS=${IMAGE}:${VERSION},${IMAGE}:${{ github.sha }}
-        if [[ "${{ github.event_name }}" == push ]]; then
-          TAGS=${TAGS},${IMAGE}:sha-$(echo ${{ github.sha }} | sed 's/^\(.\{6\}\).*/\1/g')
-        fi
-        echo IMAGE_CREATED=$(date -u +'%Y-%m-%dT%H:%M:%SZ') >> $GITHUB_ENV
-        echo IMAGE_TAGS=${TAGS} >> $GITHUB_ENV
-        echo IMAGE_VERSION=${VERSION} >> $GITHUB_ENV
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      with:
+        persist-credentials: false
     - uses: docker/setup-buildx-action@885d1462b80bc1c1c7f0b00334ad271f09369c55 # v2.10.0
     - uses: docker/login-action@465a07811f14bebb1938fbed4728c6a1ff8901fc # v2.2.0
       with:
         password: ${{ secrets.GITHUB_TOKEN }}
         registry: ghcr.io
         username: ${{ github.actor }}
+    - name: Select image tags
+      id: image
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        image=ghcr.io/$GITHUB_REPOSITORY
+        version=sha-${GITHUB_SHA:0:6}
+        tags="$image:$version"
+        latest=false
+        if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$GITHUB_REF_NAME" --jq .sha)
+          [[ "$head" == "$GITHUB_SHA" ]]
+          version=${GITHUB_REF_NAME#v}
+          tags="$image:$GITHUB_SHA,$tags,$image:$version"
+          if [[ "$version" != *-* ]]; then
+            # Include the registry in case the previous run stopped before creating its release.
+            versions=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+              --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name | ltrimstr("v")')
+            if log=$(docker buildx imagetools inspect "$image:latest" --format '{{json .Image}}' 2>&1); then
+              current=$(jq -r '.. | objects | .Labels."org.opencontainers.image.version" // empty' <<< "$log")
+            elif [[ "$log" == *"manifest unknown"* || "$log" == *"not found"* ]]; then
+              current=
+            else
+              echo "$log" >&2
+              exit 1
+            fi
+            highest=$(printf '%s\n' "$versions" "$current" "$version" |
+              grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+            if [[ "$highest" == "$version" ]]; then
+              tags+=",$image:latest"
+              latest=true
+            fi
+          fi
+        fi
+        echo "latest=$latest" >> "$GITHUB_OUTPUT"
+        echo "IMAGE_CREATED=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
+        echo "IMAGE_TAGS=$tags" >> "$GITHUB_ENV"
+        echo "IMAGE_VERSION=$version" >> "$GITHUB_ENV"
     - uses: docker/build-push-action@1104d471370f9806843c095c1db02b5a90c5f8b6 # v3.3.1
       with:
+        context: .
         labels: |
           org.opencontainers.image.authors=Yang Sheng Han <https://progamesigner.com>
           org.opencontainers.image.created=${{ env.IMAGE_CREATED }}
@@ -57,3 +107,30 @@ jobs:
           org.opencontainers.image.version=${{ env.IMAGE_VERSION }}
         push: true
         tags: ${{ env.IMAGE_TAGS }}
+
+  release:
+    needs: publish
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - name: Publish GitHub Release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        LATEST: ${{ needs.publish.outputs.latest }}
+      run: |
+        tag=$GITHUB_REF_NAME
+        prerelease=false
+        if [[ "$tag" == *-* ]]; then
+          prerelease=true
+        fi
+        state=$(gh api --paginate "repos/$GH_REPO/releases" \
+          --jq ".[] | select(.tag_name == \"$tag\") | .draft")
+        [[ "$(gh api "repos/$GH_REPO/commits/tags/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
+        if [[ "$state" == true ]]; then
+          gh release edit "$tag" --draft=false --prerelease="$prerelease" --latest="$LATEST"
+        elif [[ -z "$state" ]]; then
+          gh release create "$tag" --verify-tag --generate-notes --prerelease="$prerelease" --latest="$LATEST"
+        fi
