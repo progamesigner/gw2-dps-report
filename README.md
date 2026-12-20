@@ -25,13 +25,23 @@ Deploy service with Docker.
 ```
 docker run -d \
    -e UPLOAD_ACCESS_TOKEN=<YOUR_SECRET_TOKEN> \
-   docker.pkg.github.com/progamesigner/gw2-dps-report/gw2-dps-report:latest
+   ghcr.io/progamesigner/gw2-dps-report:latest
 ```
 
 Clean files generated 14 days ago.
 ```
 docker exec gw2-dps-report gw2-dps-clean
 ```
+
+After checks pass, each push to `master` publishes an image with a single tag,
+`sha-<short>`, where `<short>` is the first seven characters of the commit SHA.
+
+Push a `v<version>` tag that exactly matches `Cargo.toml` after the same commit's
+`master` publish workflow succeeds. The release workflow verifies the image's full
+commit SHA and promotes its existing digest without rebuilding. Stable releases
+publish full, minor, major (except `0`), and `latest` tags without the `v` prefix.
+Prereleases such as `v1.2.3-rc.1` publish only the full version tag. The workflow
+then creates the GitHub Release automatically.
 
 ### Built With
 

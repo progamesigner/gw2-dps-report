@@ -1,0 +1,110 @@
+name: Release
+
+on:
+  push:
+    tags:
+    - v*
+
+concurrency:
+  group: ${{ github.workflow }}-releases
+  queue: max
+
+permissions: {}
+
+jobs:
+  promote:
+    if: github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    outputs:
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - id: version
+      name: Verify the Cargo release version
+      shell: python
+      run: |
+        import json
+        import os
+        import re
+        import subprocess
+
+        metadata = json.loads(subprocess.check_output([
+            'cargo', 'metadata', '--locked', '--no-deps', '--format-version', '1',
+        ]))
+        version = metadata['packages'][0]['version']
+        tag = os.environ['GITHUB_REF_NAME']
+        number = r'(?:0|[1-9][0-9]*)'
+        identifier = rf'(?:{number}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+        semver = rf'{number}\.{number}\.{number}(?:-{identifier}(?:\.{identifier})*)?'
+        if tag != f'v{version}' or not re.fullmatch(semver, version) or len(version) > 128:
+            raise SystemExit(f'Tag {tag} does not match a container-compatible Cargo version {version}')
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+            output.write(f'prerelease={str("-" in version).lower()}\n')
+    - name: Verify the tag and successful master publish
+      env:
+        GH_REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        git merge-base --is-ancestor "$GITHUB_SHA" origin/master
+        current=$(git ls-remote origin "$GITHUB_REF" "$GITHUB_REF^{}" | tail -1 | cut -f1)
+        [[ $current == "$GITHUB_SHA" ]]
+        endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/publish.yaml/runs"
+        gh api "$endpoint?branch=master&event=push&head_sha=$GITHUB_SHA&status=success" --jq '.total_count > 0' | grep -qx true
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+    - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - name: Promote the published digest
+      env:
+        IMAGE: ghcr.io/${{ github.repository }}
+      run: |
+        image=${IMAGE,,}
+        source="$image:sha-${GITHUB_SHA:0:7}"
+        digest=$(docker buildx imagetools inspect "$source" --format '{{.Manifest.Digest}}')
+        [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+        source="$image@$digest"
+        docker buildx imagetools inspect "$source" --format '{{json .Image}}' > "$RUNNER_TEMP/image.json"
+        jq -e --arg sha "$GITHUB_SHA" 'if has("config") then [.] else [.[]] end | length > 0 and all(.[]; .config.Labels["org.opencontainers.image.revision"] == $sha)' "$RUNNER_TEMP/image.json"
+        version=${GITHUB_REF_NAME#v}
+        tags=("--tag=$image:$version")
+        if [[ $version != *-* ]]; then
+          major=${version%%.*}
+          tags+=("--tag=$image:${version%.*}" "--tag=$image:latest")
+          if [[ $major != 0 ]]; then tags+=("--tag=$image:$major"); fi
+        fi
+        docker buildx imagetools create --prefer-index=false "${tags[@]}" "$source"
+        for tag in "${tags[@]}"; do
+          promoted=$(docker buildx imagetools inspect "${tag#--tag=}" --format '{{.Manifest.Digest}}')
+          [[ $promoted == "$digest" ]]
+        done
+
+  release:
+    needs: promote
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      PRERELEASE: ${{ needs.promote.outputs.prerelease }}
+    steps:
+    - name: Publish the release
+      run: |
+        tag=$GITHUB_REF_NAME
+        if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+          [[ $draft == true ]] || exit 0
+        else
+          gh release create "$tag" --verify-tag --draft --title "$tag" --generate-notes
+        fi
+        latest=false
+        if [[ $PRERELEASE == false ]]; then latest=true; fi
+        gh release edit "$tag" --draft=false --prerelease="$PRERELEASE" --latest="$latest"
