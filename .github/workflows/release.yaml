@@ -73,7 +73,7 @@ jobs:
         [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
         source="$image@$digest"
         docker buildx imagetools inspect "$source" --format '{{json .Image}}' > "$RUNNER_TEMP/image.json"
-        jq -e --arg sha "$GITHUB_SHA" 'length > 0 and all(.[]; .config.Labels["org.opencontainers.image.revision"] == $sha)' "$RUNNER_TEMP/image.json"
+        jq -e --arg sha "$GITHUB_SHA" 'if has("config") then [.] else [.[]] end | length > 0 and all(.[]; .config.Labels["org.opencontainers.image.revision"] == $sha)' "$RUNNER_TEMP/image.json"
         version=${GITHUB_REF_NAME#v}
         tags=("--tag=$image:$version")
         if [[ $version != *-* ]]; then
