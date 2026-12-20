@@ -39,7 +39,6 @@ jobs:
       run: |
         version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')
         echo "version=$version" >> "$GITHUB_OUTPUT"
-        echo "created=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
     - id: meta
       env:
         DOCKER_METADATA_SHORT_SHA_LENGTH: 7
@@ -47,15 +46,10 @@ jobs:
       with:
         images: ghcr.io/${{ github.repository }}
         labels: |
-          org.opencontainers.image.authors=Yang Sheng Han <https://progamesigner.com>
-          org.opencontainers.image.created=${{ steps.version.outputs.created }}
-          org.opencontainers.image.description=Upload arcdps logs and send to Discord automatically.
-          org.opencontainers.image.documentation=${{ github.event.repository.html_url }}
-          org.opencontainers.image.revision=${{ github.sha }}
-          org.opencontainers.image.source=${{ github.event.repository.html_url }}
-          org.opencontainers.image.title=${{ github.repository }}
-          org.opencontainers.image.url=${{ github.event.repository.html_url }}
-          org.opencontainers.image.vendor=https://github.com/${{ github.repository_owner }}
+          org.opencontainers.image.authors=Yang Sheng Han <progamesigner@gmail.com>
+          org.opencontainers.image.description=Upload arcdps logs and send DPS reports to Discord automatically.
+          org.opencontainers.image.url=https://github.com/${{ github.repository }}
+          org.opencontainers.image.vendor=progamesigner
           org.opencontainers.image.version=${{ steps.version.outputs.version }}
         flavor: latest=false
         tags: type=sha,format=short
