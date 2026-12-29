@@ -1,0 +1,9 @@
+{{#each licenses}}
+==== {{name}}
+{{#each used_by}}
+Crate: {{crate.name}} {{crate.version}}; {{#each crate.authors}}{{{this}}}; {{/each}}
+License declaration: {{{crate.license}}}
+{{/each}}
+
+{{{text}}}
+{{/each}}
