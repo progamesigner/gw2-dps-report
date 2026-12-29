@@ -114,8 +114,10 @@ async fn upload(request: Request<Body>) -> Response<Body> {
                     .stdout(Stdio::inherit())
                     .stderr(Stdio::inherit());
 
-                file.write_all(evtc.data().await.unwrap().unwrap().as_ref())
-                    .expect("Failed to write temporary file");
+                while let Some(chunk) = evtc.data().await {
+                    file.write_all(chunk.unwrap().as_ref())
+                        .expect("Failed to write temporary file");
+                }
                 file.sync_all().expect("Failed to sync temporary file");
 
                 if command
@@ -205,13 +207,14 @@ fn main() {
     .parse()
     .unwrap();
 
-    let serve = make_service_fn(|_conn| async { Ok::<_, hyper::Error>(service_fn(dispatcher)) });
-
-    let server = Server::bind(&addr).serve(serve);
-
-    println!("Listening on http://{}", addr);
-
     Runtime::new().unwrap().block_on(async {
+        let serve =
+            make_service_fn(|_conn| async { Ok::<_, hyper::Error>(service_fn(dispatcher)) });
+
+        let server = Server::bind(&addr).serve(serve);
+
+        println!("Listening on http://{}", addr);
+
         if let Err(err) = server.await {
             eprintln!("Server error: {}", err);
         }

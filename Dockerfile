@@ -80,7 +80,10 @@ RUN for package in system.configuration.configurationmanager/8.0.1 system.diagno
         unzip -p /tmp/nuget.zip THIRD-PARTY-NOTICES.TXT > "/licenses/nuget/$package/THIRD-PARTY-NOTICES.TXT" || exit 1; \
     done
 
-FROM mono:5
+FROM mcr.microsoft.com/dotnet/runtime:8.0-bookworm-slim
+
+RUN mkdir -p /licenses/dotnet /root/.local/share && \
+    cp /usr/share/dotnet/LICENSE.txt /usr/share/dotnet/ThirdPartyNotices.txt /licenses/dotnet/
 
 ENV EVTC_PARSER_PATH=/bin/parser
 ENV FILE_BASE_PATH=/files
